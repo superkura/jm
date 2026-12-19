@@ -192,8 +192,18 @@ class EmbeddedClientManager(
         if (available.isEmpty()) return hosts.minByOrNull {
             maxOf(transportCooldowns[it] ?: now, endpointCooldowns[it to endpoint] ?: now)
         }?.let(::listOf).orEmpty()
-        val recent = lastSuccessfulEndpoints[endpoint]
-        return (listOfNotNull(sessionHost, recent).filter { it in available } + available).distinct()
+        val sessionFirst = listOfNotNull(sessionHost).filter { it in available }
+        // Hosts arrive in the persisted route order (measured latency order in
+        // auto mode). Do not pin the host that last answered this endpoint in
+        // front of it, or a re-measured faster line would never be used again.
+        return (sessionFirst + available).distinct()
+    }
+
+    /** Drops runtime route state so a freshly measured line order takes effect immediately. */
+    fun resetRouteState() {
+        transportCooldowns.clear()
+        endpointCooldowns.clear()
+        lastSuccessfulEndpoints.clear()
     }
 
     private fun routeRequest(chain: Interceptor.Chain): Response {

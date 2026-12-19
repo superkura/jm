@@ -57,6 +57,82 @@ fun apiDomainsForRouting(setting: LocalSetting): List<String> {
         .distinct()
 }
 
+private val KNOWN_API_DOMAINS get() = CURRENT_COMIC_API_DOMAINS + PREVIOUS_RELEASE_COMIC_API_DOMAINS
+private fun String.normalizeDomain() = trim().removeSuffix("/")
+
+/**
+ * Applies a user-triggered latency check. Auto mode routes over every usable
+ * line in measured latency order and prefers the fastest one. Manual mode keeps
+ * the user's selection, but orders it by latency so the fastest selected line
+ * is tried first; the fastest line outside the selection is ignored.
+ */
+fun LocalSetting.withApiCheckResults(
+    availableDomains: List<String>,
+    unavailableDomains: List<String>,
+    preferredDomain: String?,
+): LocalSetting {
+    val knownDomains = (apiList + api + KNOWN_API_DOMAINS).map { it.normalizeDomain() }.toSet()
+    val available = availableDomains
+        .map { it.normalizeDomain() }
+        .filter { it in knownDomains }
+        .distinct()
+    val unavailable = unavailableDomains
+        .map { it.normalizeDomain() }
+        .filter { it in knownDomains && it !in available }
+        .distinct()
+    val latencyRank = available.withIndex().associate { (index, domain) -> domain to index }
+    val manualOrder = apiManualSelectedDomains
+        .map { it.normalizeDomain() }
+        .distinct()
+        .sortedBy { latencyRank[it] ?: Int.MAX_VALUE }
+    // Manual routing never leaves the user's selection, even when the
+    // fastest line overall lies outside it.
+    val preferred = preferredDomain?.normalizeDomain()?.takeIf {
+        it in available && (apiAutoRoutingEnabled || it in manualOrder)
+    }
+    return copy(
+        api = preferred ?: (if (apiAutoRoutingEnabled) null else manualOrder.firstOrNull { it in available }) ?: api,
+        apiManualSelectedDomains = manualOrder,
+        apiAutoRouteOrder = available,
+        apiAutoUnavailableDomains = unavailable,
+    )
+}
+
+/**
+ * Records that [domain] answered successfully. Before any latency check exists
+ * the first working line becomes the preferred one. Once an order has been
+ * measured it is authoritative: a failover success on a slower line must not
+ * demote the fastest one, so only its "unavailable" mark is cleared.
+ */
+fun LocalSetting.withSuccessfulApiRoute(domain: String): LocalSetting {
+    val normalizedDomain = domain.normalizeDomain()
+    if (!apiAutoRoutingEnabled && comicApiSource != "network") return this
+    if (comicApiSource != "network" && apiAutoRoutingEnabled) {
+        val measured = apiAutoRouteOrder
+        val preferredDown = api in apiAutoUnavailableDomains
+        if (measured.isNotEmpty() && normalizedDomain != measured.first() && !preferredDown) {
+            return if (normalizedDomain in apiAutoUnavailableDomains) {
+                copy(apiAutoUnavailableDomains = apiAutoUnavailableDomains.filterNot { it == normalizedDomain })
+            } else {
+                this
+            }
+        }
+        val updatedOrder = (listOf(normalizedDomain) + apiAutoRouteOrder).distinct()
+        if (api == normalizedDomain &&
+            apiAutoRouteOrder == updatedOrder &&
+            normalizedDomain !in apiAutoUnavailableDomains
+        ) {
+            return this
+        }
+        return copy(
+            api = normalizedDomain,
+            apiAutoRouteOrder = updatedOrder,
+            apiAutoUnavailableDomains = apiAutoUnavailableDomains.filterNot { it == normalizedDomain },
+        )
+    }
+    return if (api == normalizedDomain) this else copy(api = normalizedDomain)
+}
+
 data class BlockedTagTemplate(
     val name: String = "",
     val tagList: List<String> = listOf(),

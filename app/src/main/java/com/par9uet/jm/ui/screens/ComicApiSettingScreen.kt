@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.par9uet.jm.data.models.PREVIOUS_RELEASE_COMIC_API_DOMAINS
 import com.par9uet.jm.network.ComicApiEndpointTestResult
 import com.par9uet.jm.network.ComicApiEndpointTester
+import com.par9uet.jm.repository.impl.EmbeddedClientManager
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.ui.components.CommonScaffold
 import kotlinx.coroutines.launch
@@ -49,6 +50,7 @@ import org.koin.compose.getKoin
 fun ComicApiSettingScreen(
     localSettingManager: LocalSettingManager = getKoin().get(),
     endpointTester: ComicApiEndpointTester = getKoin().get(),
+    embeddedClientManager: EmbeddedClientManager = getKoin().get(),
 ) {
     val setting by localSettingManager.localSettingState.collectAsState()
     val scope = rememberCoroutineScope()
@@ -120,7 +122,7 @@ fun ComicApiSettingScreen(
                                 if (setting.apiAutoRoutingEnabled) {
                                     "优先使用已验证的线路，故障时自动切换"
                                 } else {
-                                    "仅在你勾选的地址中进行故障切换"
+                                    "仅在你勾选的地址中按延迟由低到高切换"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -188,15 +190,14 @@ fun ComicApiSettingScreen(
                                         results = checked
                                         val available = checked.filter { it.available }.map { it.domain }
                                         val unavailable = checked.filterNot { it.available }.map { it.domain }
+                                        // Both modes prefer the lowest-latency usable line:
+                                        // auto over all lines, manual over the selected ones.
                                         localSettingManager.updateApiAutoCheckResults(
                                             availableDomains = available,
                                             unavailableDomains = unavailable,
-                                            preferredDomain = if (setting.apiAutoRoutingEnabled) {
-                                                available.firstOrNull()
-                                            } else {
-                                                null
-                                            },
+                                            preferredDomain = available.firstOrNull(),
                                         )
+                                        embeddedClientManager.resetRouteState()
                                     } finally {
                                         testing = false
                                     }
@@ -220,6 +221,11 @@ fun ComicApiSettingScreen(
                             RouteHealthSummary(
                                 availableCount = workingCount,
                                 totalCount = results.size,
+                                // Manual routing only uses ticked lines, so the
+                                // fastest line overall may not be the active one.
+                                fastestDomain = results.firstOrNull {
+                                    it.available && (setting.apiAutoRoutingEnabled || it.domain in manualSelection)
+                                }?.domain,
                             )
                         }
                     }
@@ -286,8 +292,10 @@ fun ComicApiSettingScreen(
 private fun RouteHealthSummary(
     availableCount: Int,
     totalCount: Int,
+    fastestDomain: String?,
 ) {
     val allHealthy = availableCount == totalCount && totalCount > 0
+    val activeFastest = fastestDomain
     Surface(
         shape = MaterialTheme.shapes.large,
         color = if (allHealthy) {
@@ -296,36 +304,51 @@ private fun RouteHealthSummary(
             MaterialTheme.colorScheme.surfaceContainerHighest
         },
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                if (availableCount > 0) Icons.Rounded.Check else Icons.Rounded.Refresh,
-                contentDescription = null,
-                tint = if (allHealthy) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = if (availableCount == 0) {
-                    "未检测到可用线路"
-                } else {
-                    "检查完成 · $availableCount / $totalCount 条线路可用"
-                },
-                style = MaterialTheme.typography.labelLarge,
-                color = if (allHealthy) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    if (availableCount > 0) Icons.Rounded.Check else Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = if (allHealthy) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = if (availableCount == 0) {
+                        "未检测到可用线路"
+                    } else {
+                        "检查完成 · $availableCount / $totalCount 条线路可用"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (allHealthy) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            if (activeFastest != null) {
+                Text(
+                    text = "已优先使用延迟最低的线路 · " +
+                        activeFastest.removePrefix("https://").removePrefix("http://"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -6,6 +6,8 @@ import com.par9uet.jm.data.models.COVER_CACHE_MAX_DURATION_HOURS
 import com.par9uet.jm.data.models.LauncherDisguise
 import com.par9uet.jm.data.models.LocalSetting
 import com.par9uet.jm.data.models.PREVIOUS_RELEASE_COMIC_API_DOMAINS
+import com.par9uet.jm.data.models.withApiCheckResults
+import com.par9uet.jm.data.models.withSuccessfulApiRoute
 import com.par9uet.jm.storage.LocalSettingStorage
 import com.par9uet.jm.task.AppInitTask
 import com.par9uet.jm.task.AppTaskInfo
@@ -96,57 +98,10 @@ class LocalSettingManager(
         availableDomains: List<String>,
         unavailableDomains: List<String>,
         preferredDomain: String? = null,
-    ) =
-        updateSetting { setting ->
-            val knownDomains = (setting.apiList + setting.api + PREVIOUS_RELEASE_COMIC_API_DOMAINS)
-                .map { it.trim().removeSuffix("/") }
-                .toSet()
-            val available = availableDomains
-                .map { it.trim().removeSuffix("/") }
-                .filter { it in knownDomains }
-                .distinct()
-            val unavailable = unavailableDomains
-                .map { it.trim().removeSuffix("/") }
-                .filter { it in knownDomains && it !in available }
-                .distinct()
-            val preferred = preferredDomain
-                ?.trim()
-                ?.removeSuffix("/")
-                ?.takeIf { it in available }
-            setting.copy(
-                api = if (setting.apiAutoRoutingEnabled) preferred ?: setting.api else setting.api,
-                apiAutoRouteOrder = available,
-                apiAutoUnavailableDomains = unavailable,
-            )
-        }
+    ) = updateSetting { it.withApiCheckResults(availableDomains, unavailableDomains, preferredDomain) }
 
     fun recordSuccessfulApiRoute(domain: String) =
-        updateSetting { setting ->
-            val normalizedDomain = domain.trim().removeSuffix("/")
-            if (!setting.apiAutoRoutingEnabled && setting.comicApiSource != "network") {
-                setting
-            } else if (setting.comicApiSource != "network" && setting.apiAutoRoutingEnabled) {
-                val updatedOrder = (listOf(normalizedDomain) + setting.apiAutoRouteOrder)
-                    .distinct()
-                if (setting.api == normalizedDomain &&
-                    setting.apiAutoRouteOrder == updatedOrder &&
-                    normalizedDomain !in setting.apiAutoUnavailableDomains
-                ) {
-                    setting
-                } else {
-                    setting.copy(
-                        api = normalizedDomain,
-                        apiAutoRouteOrder = updatedOrder,
-                        apiAutoUnavailableDomains = setting.apiAutoUnavailableDomains
-                            .filterNot { it == normalizedDomain },
-                    )
-                }
-            } else if (setting.api == normalizedDomain) {
-                setting
-            } else {
-                setting.copy(api = normalizedDomain)
-            }
-        }
+        updateSetting { it.withSuccessfulApiRoute(domain) }
 
     fun updateDohEnabled(enabled: Boolean) =
         updateSetting { it.copy(dohEnabled = enabled) }
