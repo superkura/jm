@@ -237,6 +237,8 @@ private val RESULT_ASSIGNMENT = Regex("""(?i)(?:const|let|var)\s+result\s*=\s*\{
 private val RESULT_IMAGES = Regex("""(?i)["']?images["']?\s*:\s*\[""")
 private val CONFIG_ASSIGNMENT = Regex("""(?i)(?:const|let|var)\s+config\s*=\s*\{""")
 private val DIRECT_CHAPTER_IMAGE = Regex("""(?i)/media/photos/[^"'\s<>]+""")
+private val PAGE_ARRAY_ASSIGNMENT = Regex("""(?i)(?:const|let|var|window\.)\s*page_arr\s*=\s*\[""")
+private val DATA_ORIGINAL_DOMAIN = Regex("""(?i)data-original-domain\s*=\s*['"]""")
 private val CHAPTER_REJECTION_MARKERS = Regex(
     """(?i)TPERROR\s*:\s*\d+|10049\s*\(\s*403\s*\)|access denied|forbidden|\b403\b|cf-chl|challenge-platform|captcha|window\.location\.href.{0,100}lander""",
 )
@@ -266,7 +268,12 @@ internal fun isUsableChapterTemplatePayload(code: Int, bodyPreview: String): Boo
     val hasResultImages = RESULT_ASSIGNMENT.containsMatchIn(bodyPreview) &&
         RESULT_IMAGES.containsMatchIn(bodyPreview)
     val hasConfig = CONFIG_ASSIGNMENT.containsMatchIn(bodyPreview)
-    return DIRECT_CHAPTER_IMAGE.containsMatchIn(bodyPreview) || (hasResultImages && hasConfig)
+    // Older template: pages in `var page_arr = [...]`, image host in an attribute.
+    val hasPageArray = PAGE_ARRAY_ASSIGNMENT.containsMatchIn(bodyPreview) &&
+        DATA_ORIGINAL_DOMAIN.containsMatchIn(bodyPreview)
+    return DIRECT_CHAPTER_IMAGE.containsMatchIn(bodyPreview) ||
+        (hasResultImages && hasConfig) ||
+        hasPageArray
 }
 
 internal fun chapterTemplateFailurePriority(code: Int, bodyPreview: String): Int =

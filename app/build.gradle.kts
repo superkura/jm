@@ -88,6 +88,11 @@ android {
     namespace = "com.par9uet.jm"
     compileSdk = 36
 
+    testOptions {
+        // Parser unit tests exercise failure paths that log through android.util.Log.
+        unitTests.isReturnDefaultValues = true
+    }
+
     defaultConfig {
         applicationId = "jmcomicoi.net"
         // Android 5.0 Lollipop is API 21.
