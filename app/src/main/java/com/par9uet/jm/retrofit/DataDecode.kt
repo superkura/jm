@@ -17,6 +17,18 @@ data class HtmlImageParseResult(
     val diagnostic: String,
 )
 
+/**
+ * The CDN edge answers rejected chapter requests with HTTP 200 and a tiny WAF
+ * page (for example `TPERROR:10049(403)`) instead of a real status code. Such a
+ * body never contains the template, so recognise it explicitly and report the
+ * real cause instead of a generic "page structure" failure.
+ */
+internal val WAF_BLOCK_MARKER = Regex(
+    """(?i)TPERROR\s*:\s*\d+|\b10049\s*\(\s*403\s*\)|cf-chl|challenge-platform""",
+)
+
+internal fun isWafBlockedPage(html: String): Boolean = WAF_BLOCK_MARKER.containsMatchIn(html)
+
 fun parseHtml(htmlStr: String): List<String> = parseHtmlDetailed(htmlStr).imageUrls
 
 fun parseHtmlDetailed(htmlStr: String): HtmlImageParseResult {
@@ -94,6 +106,7 @@ fun parseHtmlDetailed(htmlStr: String): HtmlImageParseResult {
             ?.take(100)
             .orEmpty()
         val markers = listOf(
+            "waf_block" to isWafBlockedPage(htmlStr),
             "cloudflare" to Regex("""(?i)cloudflare|cf-chl|challenge-platform""").containsMatchIn(htmlStr),
             "captcha" to Regex("""(?i)captcha|验证码|驗證碼""").containsMatchIn(htmlStr),
             "login" to Regex("""(?i)請先登入會員|请先登录|login""").containsMatchIn(htmlStr),

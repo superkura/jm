@@ -12,6 +12,7 @@ import com.par9uet.jm.repository.ComicRepository
 import com.par9uet.jm.repository.buildDiverseHomeCategory
 import com.par9uet.jm.repository.rankPersonalizedTagResults
 import com.par9uet.jm.data.models.MAX_RECOMMENDATION_TAG_COUNT
+import com.par9uet.jm.retrofit.isWafBlockedPage
 import com.par9uet.jm.retrofit.model.CollectComicResponse
 import com.par9uet.jm.retrofit.model.ComicDetailRelatedListItemResponse
 import com.par9uet.jm.retrofit.model.ComicDetailResponse
@@ -498,10 +499,7 @@ class ComicRepositoryImpl(
                         // made a missing chapter stall for minutes.
                         false
                     } else {
-                        val message = error.message
-                        !Regex("""HTTP (?:403|404|429|451|5\d\d)\b""").containsMatchIn(message) &&
-                            !Regex("""markers=[^;]*(?:cloudflare|forbidden|captcha)""", RegexOption.IGNORE_CASE)
-                                .containsMatchIn(message)
+                        shouldRetryChapterPicList(error)
                     }
                 },
             ) {
@@ -587,15 +585,7 @@ class ComicRepositoryImpl(
                     val diagnostic =
                         "章节ID=$id, 图片线路=$shunt, aid=${pair.first}, scrambleId=${pair.second}, ${parsedHtml.diagnostic}"
                     logError("ComicRepositoryImpl", "章节图片 HTML 解析失败：$diagnostic")
-                    val blockedByServer = Regex(
-                        """markers=[^;]*(?:cloudflare|forbidden|captcha)""",
-                        RegexOption.IGNORE_CASE,
-                    ).containsMatchIn(parsedHtml.diagnostic)
-                    val reason = if (blockedByServer) {
-                        "章节模板被网站安全验证或访问策略拒绝"
-                    } else {
-                        "章节图片页面结构无法解析"
-                    }
+                    val reason = chapterTemplateFailureReason(htmlStr, parsedHtml.diagnostic)
                     NetWorkResult.Error("$reason：$diagnostic")
                 } else {
                     if (pair.first == 0 || pair.second == 0) {
@@ -1606,4 +1596,38 @@ class ComicRepositoryImpl(
             ?: text.filter(Char::isDigit).toDoubleOrNull()
             ?: 0.0).toInt()
     }
+}
+
+/**
+ * Translate an unparseable chapter template into the cause a reader can act on.
+ * A WAF page (`TPERROR:10049(403)`, Cloudflare challenge, captcha) means the
+ * edge refused the request; anything else is a genuinely unknown page layout.
+ */
+internal fun chapterTemplateFailureReason(html: String, diagnostic: String): String {
+    val wafOrChallenge = isWafBlockedPage(html) ||
+        Regex("""markers=[^;]*(?:cloudflare|forbidden|captcha)""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(diagnostic)
+    return if (wafOrChallenge) {
+        "章节模板被网站安全防护拦截（WAF），请切换网络或稍后手动重试"
+    } else {
+        "章节图片页面结构无法解析"
+    }
+}
+
+/**
+ * WAF blocks and unknown page layouts are deterministic for a given route:
+ * replaying them three more times only multiplies the per-domain timeouts and
+ * makes the reader wait far longer for the same failure. Only transport
+ * errors and server-side failures are worth an automatic retry.
+ */
+internal fun shouldRetryChapterPicList(error: NetWorkResult.Error): Boolean {
+    val message = error.message
+    if (isWafBlockedPage(message) ||
+        Regex("""markers=[^;]*(?:waf_block|cloudflare|forbidden|captcha)""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(message) ||
+        message.contains("页面结构无法解析")
+    ) {
+        return false
+    }
+    return !Regex("""HTTP (?:403|404|429|451|5\d\d)\b""").containsMatchIn(message)
 }

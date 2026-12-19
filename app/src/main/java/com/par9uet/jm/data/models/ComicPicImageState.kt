@@ -26,8 +26,13 @@ import com.par9uet.jm.utils.compressWebpCompat
 import com.par9uet.jm.utils.logError
 import com.par9uet.jm.utils.md5
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -58,6 +63,11 @@ class ComicPicImageState(
         private const val AUTO_RETRY_COUNT = 3
         private const val AUTO_RETRY_ATTEMPTS = AUTO_RETRY_COUNT + 1
         private val AUTO_RETRY_DELAYS_MS = longArrayOf(300L, 600L, 1_000L)
+
+        // Cache writes outlive the reader screen and must never cancel a page
+        // that is already displayed; two concurrent encoders keep CPU use bounded.
+        private val cacheWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val CACHE_WRITE_SEMAPHORE = Semaphore(2)
     }
 
     var imageResultState by mutableStateOf<ImageResultState>(ImageResultState.Loading)
@@ -130,16 +140,16 @@ class ComicPicImageState(
             val originalImageBitmap = originalBitmap.asImageBitmap()
             val decodeImageAspectRatio =
                 originalImageBitmap.width * 1.0f / originalImageBitmap.height
-            var decodedImageBitmap = originalImageBitmap
-            if (isGif() || comicId <= __scrambleId || __speed == "1") {
-                saveBitmapAsWebp(originalBitmap, cacheFile)
-            } else {
-                val decodedBitmap = decodeBitmap(originalBitmap, page)
-                saveBitmapAsWebp(decodedBitmap, cacheFile)
-                decodedImageBitmap = decodedBitmap.asImageBitmap()
-            }
+            val needsDescramble = !(isGif() || comicId <= __scrambleId || __speed == "1")
+            val decodedBitmap = if (needsDescramble) decodeBitmap(originalBitmap, page) else null
+            val cacheBitmap = decodedBitmap ?: originalBitmap
+            val decodedImageBitmap = decodedBitmap?.asImageBitmap() ?: originalImageBitmap
+            // Show the page first. Re-encoding a full-size page to WebP takes
+            // hundreds of milliseconds on large pages, and the reader should not
+            // wait for a cache write that only benefits the next visit.
             imageResultState =
                 ImageResultState.Success(decodedImageBitmap, decodeImageAspectRatio)
+            scheduleCacheWrite(cacheBitmap, cacheFile)
         } catch (e: OutOfMemoryError) {
             logError("ComicPicImage", "图片处理 OOM: ${e.message}")
             System.gc()
@@ -303,10 +313,45 @@ class ComicPicImageState(
         return originSrc.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
     }
 
+    /**
+     * Persist the decoded page without blocking the reader. Writes go to a
+     * unique temporary file and are renamed into place, so a slow write can
+     * never expose a half-written cache file to the next read.
+     */
+    private fun scheduleCacheWrite(bitmap: Bitmap, file: File) {
+        cacheWriteScope.launch {
+            CACHE_WRITE_SEMAPHORE.withPermit {
+                try {
+                    saveBitmapAsWebp(bitmap, file)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // The page is already on screen; a failed cache write must
+                    // never take the app down, so just drop the partial file.
+                    if (e is OutOfMemoryError) System.gc()
+                    logError("ComicPicImage", "写入解码缓存失败: ${e.javaClass.simpleName}: ${e.message}")
+                    file.delete()
+                }
+            }
+        }
+    }
+
     private suspend fun saveBitmapAsWebp(bitmap: Bitmap, file: File) {
         withContext(Dispatchers.IO) {
-            FileOutputStream(file).use { out ->
-                bitmap.compressWebpCompat(50, out)
+            val parent = file.parentFile
+            if (parent != null && !parent.exists()) parent.mkdirs()
+            val tempFile = File(parent, "${file.name}.${System.nanoTime()}.tmp")
+            try {
+                FileOutputStream(tempFile).use { out ->
+                    bitmap.compressWebpCompat(50, out)
+                }
+                if (!tempFile.renameTo(file)) {
+                    tempFile.copyTo(file, overwrite = true)
+                    tempFile.delete()
+                }
+            } catch (e: Throwable) {
+                tempFile.delete()
+                throw e
             }
         }
     }
