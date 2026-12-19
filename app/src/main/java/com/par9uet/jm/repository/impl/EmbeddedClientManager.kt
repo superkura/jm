@@ -141,7 +141,11 @@ class EmbeddedClientManager(
         val http = context.client.newBuilder()
             .dns(dohManager)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .callTimeout(11, TimeUnit.SECONDS)
+            // routeRequest may try up to three hosts inside one call, each
+            // bounded by its own connect/read timeouts (login: 5s/10s). The
+            // call-level budget must cover the whole failover, or the second
+            // host is cancelled before it can answer.
+            .callTimeout(35, TimeUnit.SECONDS)
             .applyTlsCompat()
             .apply { interceptors().removeAll { it is RetryAndDomainRedirectInterceptor } }
             .addInterceptor(::routeRequest)
@@ -209,7 +213,13 @@ class EmbeddedClientManager(
         if (JmConstants.API_URL_DOMAIN_SERVER_LIST.any { it.toHttpUrlOrNull() == original.url }) {
             throw IOException("地址由应用管理，跳过 SDK 域名列表更新")
         }
-        val canRetry = original.method == "GET"
+        // Login is a POST, but it is safe to resend on another host: a wrong
+        // password is rejected deterministically and a timeout carries no
+        // session side effect. Without failover a single slow host (the login
+        // endpoint takes 5-7s on some CDN edges) failed the whole login with
+        // "Request failed due to I/O error".
+        val isLogin = endpoint == JmConstants.API_LOGIN
+        val canRetry = original.method == "GET" || isLogin
         val background = backgroundTraffic.get() == true || endpoint == JmConstants.API_SETTING
         val historyRead = canRetry && endpoint == JmConstants.API_HISTORY_LIST
         val requestedPage = original.url.queryParameter("page").takeIf { historyRead }
@@ -245,8 +255,17 @@ class EmbeddedClientManager(
             lastApiRequestDomain.set(host)
             val startedAt = System.nanoTime()
             val response = try {
-                chain.withConnectTimeout(2_500, TimeUnit.MILLISECONDS)
-                    .withReadTimeout(if (background) 3_000 else 4_000, TimeUnit.MILLISECONDS)
+                // The login edge is much slower than the read endpoints (5-7s
+                // on some hosts), so give it room before failing over.
+                chain.withConnectTimeout(if (isLogin) 5_000 else 2_500, TimeUnit.MILLISECONDS)
+                    .withReadTimeout(
+                        when {
+                            isLogin -> 10_000
+                            background -> 3_000
+                            else -> 4_000
+                        },
+                        TimeUnit.MILLISECONDS,
+                    )
                     .proceed(request)
             } catch (error: IOException) {
                 if (chain.call().isCanceled()) throw error

@@ -50,7 +50,11 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.Cookie
 import okhttp3.FormBody
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Duration
+import javax.net.ssl.SSLException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -94,7 +98,7 @@ class UserRepositoryImpl(
                     NetWorkResult.Success(userInfo.toLoginResponse())
                 } catch (e: Exception) {
                     logError("UserRepositoryImpl", "内置API登录失败 type=${e.javaClass.name}", e)
-                    NetWorkResult.Error("内置API登录失败：${e.message ?: "未知错误"}")
+                    NetWorkResult.Error(describeEmbeddedLoginFailure(e, embeddedClientManager.lastApiRequestDomain()))
                 }
             }
         }
@@ -710,4 +714,23 @@ class UserRepositoryImpl(
             }
         )
     }
+}
+
+/**
+ * The SDK reports every transport problem as "Request failed due to I/O
+ * error", which tells the reader nothing. Unwrap the cause chain so a
+ * timeout or unreachable host is named, with the host that was tried.
+ */
+internal fun describeEmbeddedLoginFailure(error: Throwable, host: String?): String {
+    val chain = generateSequence(error) { it.cause }.take(8).toList()
+    fun hasCause(predicate: (Throwable) -> Boolean) = chain.any(predicate)
+    val reason = when {
+        hasCause { it is SocketTimeoutException } -> "登录请求超时"
+        hasCause { it is UnknownHostException } -> "无法解析 API 域名"
+        hasCause { it is ConnectException } -> "无法连接 API 服务器"
+        hasCause { it is SSLException } -> "安全连接失败"
+        else -> return "内置API登录失败：${error.message ?: "未知错误"}"
+    }
+    val hostText = host?.let { "（线路 $it）" }.orEmpty()
+    return "$reason$hostText，请检查网络或在设置中切换 API 线路后重试"
 }
