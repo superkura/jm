@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.par9uet.jm.data.models.PREVIOUS_RELEASE_COMIC_API_DOMAINS
 import com.par9uet.jm.network.ComicApiEndpointTestResult
 import com.par9uet.jm.network.ComicApiEndpointTester
+import com.par9uet.jm.network.OfficialApiDomainUpdater
 import com.par9uet.jm.repository.impl.EmbeddedClientManager
 import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.ui.components.CommonScaffold
@@ -51,6 +52,7 @@ fun ComicApiSettingScreen(
     localSettingManager: LocalSettingManager = getKoin().get(),
     endpointTester: ComicApiEndpointTester = getKoin().get(),
     embeddedClientManager: EmbeddedClientManager = getKoin().get(),
+    officialDomainUpdater: OfficialApiDomainUpdater = getKoin().get(),
 ) {
     val setting by localSettingManager.localSettingState.collectAsState()
     val scope = rememberCoroutineScope()
@@ -186,7 +188,20 @@ fun ComicApiSettingScreen(
                                 results = emptyList()
                                 scope.launch {
                                     try {
-                                        val checked = endpointTester.test(domains)
+                                        // Pick up hosts the site has rotated to
+                                        // before measuring, so a stale built-in
+                                        // list does not report every line as down.
+                                        val official = officialDomainUpdater.fetchDomains()
+                                        if (official.isNotEmpty()) {
+                                            localSettingManager.updateOfficialApiDomains(official)
+                                        }
+                                        val current = localSettingManager.localSettingState.value
+                                        val checked = endpointTester.test(
+                                            (current.apiList + current.api + PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+                                                .map { it.trim().removeSuffix("/") }
+                                                .filter(String::isNotBlank)
+                                                .distinct()
+                                        )
                                         results = checked
                                         val available = checked.filter { it.available }.map { it.domain }
                                         val unavailable = checked.filterNot { it.available }.map { it.domain }

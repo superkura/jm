@@ -8,6 +8,8 @@ import com.par9uet.jm.di.databaseModule
 import com.par9uet.jm.di.retrofitModule
 import com.par9uet.jm.di.userModule
 import com.par9uet.jm.database.dao.DownloadComicDao
+import com.par9uet.jm.network.OfficialApiDomainUpdater
+import com.par9uet.jm.store.LocalSettingManager
 import com.par9uet.jm.cache.migrateLegacyDownloadCache
 import com.par9uet.jm.cache.setCacheMigrationRunning
 import com.par9uet.jm.utils.ensureAppNotificationChannels
@@ -38,6 +40,17 @@ class JmApplication : Application() {
             androidContext(this@JmApplication)
             workManagerFactory()
             modules(moduleList)
+        }
+
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            // The site rotates its API hosts; follow the official list so a
+            // rotated set of domains does not look like every line being down.
+            runCatching {
+                val domains = GlobalContext.get().get<OfficialApiDomainUpdater>().fetchDomains()
+                if (domains.isNotEmpty()) {
+                    GlobalContext.get().get<LocalSettingManager>().updateOfficialApiDomains(domains)
+                }
+            }
         }
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {

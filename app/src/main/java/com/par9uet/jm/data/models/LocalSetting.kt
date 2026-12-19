@@ -13,14 +13,18 @@ const val CACHE_INTEGRITY_CHECK_PARTIAL = "partial"
 const val CACHE_INTEGRITY_CHECK_FULL = "full"
 const val COVER_CACHE_MAX_DURATION_HOURS = 72
 const val DEFAULT_COVER_CACHE_DURATION_HOURS = 24
+/** API hosts published by the official announcement; kept in sync by OfficialApiDomainUpdater. */
 val CURRENT_COMIC_API_DOMAINS = listOf(
+    "https://www.cdnutc.club",
+    "https://www.cdnutc.cc",
     "https://www.cdngwc.net",
     "https://www.cdngwc.club",
+    "https://www.cdnbtd.me",
+)
+/** API hosts dropped from the official list; keep them as hidden read/API fallbacks for old installs. */
+val PREVIOUS_RELEASE_COMIC_API_DOMAINS = listOf(
     "https://www.cdngwc.cc",
     "https://www.cdnhjk.net",
-)
-/** API hosts shipped by 1.2.6; keep them as hidden read/API fallbacks for old installs. */
-val PREVIOUS_RELEASE_COMIC_API_DOMAINS = listOf(
     "https://www.cdnhth.club",
     "https://www.cdnmhwscc.vip",
     "https://www.jmapiproxyxxx.vip",
@@ -59,6 +63,23 @@ fun apiDomainsForRouting(setting: LocalSetting): List<String> {
 
 private val KNOWN_API_DOMAINS get() = CURRENT_COMIC_API_DOMAINS + PREVIOUS_RELEASE_COMIC_API_DOMAINS
 private fun String.normalizeDomain() = trim().removeSuffix("/")
+
+/**
+ * Adds domains published by the official announcement. They go first so a
+ * rotated, still working line is preferred over hosts the site has dropped;
+ * everything already known stays as a fallback.
+ */
+fun LocalSetting.withOfficialApiDomains(officialDomains: List<String>): LocalSetting {
+    val official = officialDomains
+        .map { it.normalizeDomain() }
+        .filter { it.isNotBlank() }
+        .map { if (it.startsWith("http://") || "://" in it) it else "https://$it" }
+        .filter { it.startsWith("https://") }
+        .distinct()
+    if (official.isEmpty()) return this
+    val merged = (official + apiList.map { it.normalizeDomain() }).distinct()
+    return if (merged == apiList) this else copy(apiList = merged)
+}
 
 /**
  * Applies a user-triggered latency check. Auto mode routes over every usable

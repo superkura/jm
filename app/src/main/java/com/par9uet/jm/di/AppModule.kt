@@ -27,6 +27,7 @@ import com.par9uet.jm.store.ToastManager
 import com.par9uet.jm.store.UserManager
 import com.par9uet.jm.network.DohManager
 import com.par9uet.jm.network.ComicApiEndpointTester
+import com.par9uet.jm.network.OfficialApiDomainUpdater
 import okhttp3.Dns
 import com.par9uet.jm.task.AppInitTask
 import com.par9uet.jm.ui.viewModel.GlobalViewModel
@@ -73,6 +74,7 @@ val appModule = module {
     single { ReadHistoryManager(get()) } bind AppInitTask::class
     single { ToastManager() }
     single { ComicApiEndpointTester(get()) }
+    single { OfficialApiDomainUpdater(get()) }
     single { DownloadToastAggregator(get()) }
     single { InitManager() }
     single { AppUpdateDownloadManager(get(), get(), get(), get()) }

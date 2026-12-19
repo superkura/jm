@@ -7,6 +7,7 @@ import com.par9uet.jm.data.models.LauncherDisguise
 import com.par9uet.jm.data.models.LocalSetting
 import com.par9uet.jm.data.models.PREVIOUS_RELEASE_COMIC_API_DOMAINS
 import com.par9uet.jm.data.models.withApiCheckResults
+import com.par9uet.jm.data.models.withOfficialApiDomains
 import com.par9uet.jm.data.models.withSuccessfulApiRoute
 import com.par9uet.jm.storage.LocalSettingStorage
 import com.par9uet.jm.task.AppInitTask
@@ -93,6 +94,9 @@ class LocalSettingManager(
                 api = selected.first(),
             )
         }
+
+    fun updateOfficialApiDomains(domains: List<String>) =
+        updateSetting { it.withOfficialApiDomains(domains) }
 
     fun updateApiAutoCheckResults(
         availableDomains: List<String>,

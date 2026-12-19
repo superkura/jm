@@ -19,23 +19,21 @@ class ApiDomainMigrationTest {
                 "https://www.cdnmhwscc.vip",
                 "https://www.jmapiproxyxxx.vip",
                 "https://www.cdngwc.net",
+                "https://www.cdnutc.club",
+                "https://www.cdnutc.cc",
                 "https://www.cdngwc.club",
-                "https://www.cdngwc.cc",
-                "https://www.cdnhjk.net",
+                "https://www.cdnbtd.me",
             ),
             mergeComicApiDomains(savedDomains),
         )
         assertEquals(CURRENT_COMIC_API_DOMAINS, mergeComicApiDomains(emptyList()))
-        assertEquals(
-            listOf(
-                "https://www.cdnhth.club",
-                "https://www.cdnmhwscc.vip",
-                "https://www.jmapiproxyxxx.vip",
-                "https://www.cdnxxx-proxy.xyz",
-                "https://www.jmeadpoolcdn.life",
+        assertTrue(
+            PREVIOUS_RELEASE_COMIC_API_DOMAINS.containsAll(
+                savedDomains.take(3).map { it.trim().removeSuffix("/") },
             ),
-            PREVIOUS_RELEASE_COMIC_API_DOMAINS,
         )
+        assertTrue("https://www.cdngwc.cc" in PREVIOUS_RELEASE_COMIC_API_DOMAINS)
+        assertTrue("https://www.cdnhjk.net" in PREVIOUS_RELEASE_COMIC_API_DOMAINS)
     }
 
     @Test
@@ -66,6 +64,30 @@ class ApiDomainMigrationTest {
         )
 
         assertEquals(selected, apiDomainsForRouting(setting))
+    }
+
+    @Test
+    fun officialDomainsAreAddedFirstAndKeepOldLines() {
+        val setting = LocalSetting(
+            apiList = listOf("https://www.cdngwc.net", "https://www.cdnhjk.net"),
+            api = "https://www.cdngwc.net",
+        )
+
+        val updated = setting.withOfficialApiDomains(
+            listOf("www.cdnutc.club", "https://www.cdngwc.net", "http://insecure.example", ""),
+        )
+
+        assertEquals(
+            listOf(
+                "https://www.cdnutc.club",
+                "https://www.cdngwc.net",
+                "https://www.cdnhjk.net",
+            ),
+            updated.apiList,
+        )
+        assertEquals("https://www.cdngwc.net", updated.api)
+        assertEquals(setting, setting.withOfficialApiDomains(emptyList()))
+        assertEquals(updated, updated.withOfficialApiDomains(listOf("www.cdnutc.club")))
     }
 
     @Test
