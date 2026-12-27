@@ -4,7 +4,9 @@ import com.par9uet.jm.data.models.CollectComicOrderFilter
 import com.par9uet.jm.data.models.COMIC_API_SOURCE_BUILTIN
 import com.par9uet.jm.data.models.COMIC_API_SOURCE_MIXED
 import com.par9uet.jm.data.models.TrackingComicPage
+import com.par9uet.jm.network.ApiSessionTracker
 import com.par9uet.jm.network.BackgroundApiRequest
+import com.par9uet.jm.network.SessionCookies
 import com.par9uet.jm.repository.BaseRepository
 import com.par9uet.jm.repository.UserRepository
 import com.par9uet.jm.utils.log
@@ -104,7 +106,20 @@ class UserRepositoryImpl(
         }
         return safeApiCall {
             service.login(username, password)
+        }.also { result ->
+            if (result is NetWorkResult.Success) {
+                // 禁漫用响应体里的 `s` 下发会话，必须自己写成 AVS cookie，
+                // 否则收藏等账号接口会一直 401「請先登入會員」。
+                saveSessionCookie(result.data.s, ApiSessionTracker.lastLoginHost)
+            }
         }
+    }
+
+    private fun saveSessionCookie(token: String?, host: String?) {
+        val cookie = SessionCookies.sessionCookie(token.orEmpty(), host.orEmpty()) ?: return
+        cookieStorage.set(
+            SessionCookies.merge(cookieStorage.get(), listOf(cookie), System.currentTimeMillis()),
+        )
     }
 
     override suspend fun getCollectComicList(
@@ -391,11 +406,13 @@ class UserRepositoryImpl(
                         .folderId(folderId)
                         .page(page)
                         .build()
-                    val favPage = embeddedClientManager.withFavoriteOrder(order.value) {
+                    val favPage = readFavoriteSession(client) {
                         if (backgroundTraffic) {
-                            embeddedClientManager.withBackgroundTraffic { client.getFavorites(query) }
+                            embeddedClientManager.withBackgroundTraffic {
+                                embeddedClientManager.withFavoriteOrder(order.value) { client.getFavorites(query) }
+                            }
                         } else {
-                            client.getFavorites(query)
+                            embeddedClientManager.withFavoriteOrder(order.value) { client.getFavorites(query) }
                         }
                     }
                     val metas = favPage.content().orEmpty()
@@ -445,11 +462,16 @@ class UserRepositoryImpl(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    NetWorkResult.Error("内置API获取收藏列表失败：${e.message ?: "未知错误"}")
+                    if (e.isTrackingAuthFailure()) {
+                        logError("UserRepositoryImpl", "收藏列表登录失效 host=${embeddedClientManager.lastApiRequestDomain()}", e)
+                        NetWorkResult.Error("收藏登录已失效，请重新登录后重试", 401)
+                    } else {
+                        NetWorkResult.Error("内置API获取收藏列表失败：${e.message ?: "未知错误"}")
+                    }
                 }
             }
         }
-        return safeApiCall {
+        val first = safeApiCall {
             if (backgroundTraffic) {
                 service.getBackgroundCollectComicList(
                     page = page,
@@ -461,6 +483,58 @@ class UserRepositoryImpl(
                 service.getCollectComicList(page, order.value, folderId)
             }
         }
+        if (first !is NetWorkResult.Error || !first.isAuthFailure()) return first
+        // 会话失效或没带上：用已保存的账号重新登录一次再取，避免“明明已登录却提示 401”。
+        val user = userStorage.get()
+        if (user.id <= 0 || user.username.isBlank() || user.password.isBlank()) return first
+        val relogin = safeApiCall { service.login(user.username, user.password) }
+        if (relogin is NetWorkResult.Success) {
+            saveSessionCookie(relogin.data.s, ApiSessionTracker.lastLoginHost)
+        } else {
+            return first
+        }
+        val retry = safeApiCall {
+            if (backgroundTraffic) {
+                service.getBackgroundCollectComicList(
+                    page = page,
+                    order = order.value,
+                    folderId = folderId,
+                    backgroundRequest = BackgroundApiRequest(),
+                )
+            } else {
+                service.getCollectComicList(page, order.value, folderId)
+            }
+        }
+        return if (retry is NetWorkResult.Error && retry.isAuthFailure()) {
+            NetWorkResult.Error("收藏登录已失效，请重新登录后重试", 401)
+        } else {
+            retry
+        }
+    }
+
+    /** 收藏接口返回 401 时，用已保存的账号重新登录一次再重试。 */
+    private suspend fun <T> readFavoriteSession(client: JmApiClient, read: () -> T): T {
+        try {
+            return read()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (!error.isTrackingAuthFailure()) throw error
+            trackingSessionMutex.withLock {
+                val user = userStorage.get()
+                if (user.id <= 0 || user.username.isBlank() || user.password.isBlank()) throw error
+                val session = client.login(user.username, user.password)
+                if (session.uid.toIntOrNull() != user.id) throw error
+                embeddedClientManager.rememberAuthenticatedHost()
+            }
+            return read()
+        }
+    }
+
+    private fun NetWorkResult.Error.isAuthFailure(): Boolean {
+        val detail = message.orEmpty()
+        return Regex("""\b401\b""").containsMatchIn(detail) ||
+            listOf("尚未登入", "请先登录", "請先登入", "未登录").any { it in detail }
     }
 
     private fun favoritePageCacheKey(

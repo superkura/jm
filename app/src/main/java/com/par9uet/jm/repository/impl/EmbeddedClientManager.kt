@@ -2,6 +2,7 @@ package com.par9uet.jm.repository.impl
 
 import com.par9uet.jm.data.models.apiDomainsForRouting
 import com.par9uet.jm.network.DohManager
+import com.par9uet.jm.network.SessionCookies
 import com.par9uet.jm.retrofit.BUILTIN_TOKEN_SECRET
 import com.par9uet.jm.retrofit.interceptor.isUsableChapterTemplatePayload
 import com.par9uet.jm.storage.CookieStorage
@@ -27,6 +28,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
+import java.net.CookieManager
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -67,7 +69,35 @@ class EmbeddedClientManager(
 
     fun rememberAuthenticatedHost() {
         authenticatedHost = lastApiRequestDomain.get()
+        syncSessionCookiesFromJar()
     }
+
+    /**
+     * SDK 登录后把会话 cookie（AVS）写进内存 cookie jar，域为登录时的线路。
+     * 持久化一份到应用存储，收藏等账号接口换线路或重启后仍然带得上会话。
+     */
+    private fun syncSessionCookiesFromJar() {
+        val manager = sdkCookieManager ?: return
+        val jarCookies = runCatching {
+            manager.cookieStore.cookies.mapNotNull { SessionCookies.fromJarCookie(it) }
+        }.getOrNull().orEmpty()
+        val sessions = jarCookies.filter { it.name.equals(SessionCookies.SESSION_COOKIE_NAME, ignoreCase = true) }
+        if (sessions.isEmpty()) return
+        synchronized(cookieStorage) {
+            cookieStorage.set(
+                SessionCookies.merge(cookieStorage.get(), sessions, System.currentTimeMillis()),
+            )
+        }
+    }
+
+    private fun jarCookies(url: HttpUrl): List<Cookie> {
+        val manager = sdkCookieManager ?: return emptyList()
+        return runCatching {
+            manager.cookieStore.get(url.toUri()).mapNotNull { SessionCookies.fromJarCookie(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    @Volatile private var sdkCookieManager: CookieManager? = null
     private val transportCooldowns = ConcurrentHashMap<String, Long>()
     private val endpointCooldowns = ConcurrentHashMap<Pair<String, String>, Long>()
     private val lastSuccessfulEndpoints = ConcurrentHashMap<String, String>()
@@ -138,6 +168,7 @@ class EmbeddedClientManager(
             .apiDomains(configuredApiHosts())
             .build()
         val context = OkHttpBuilder.build(config)
+        sdkCookieManager = context.cookieManager
         val http = context.client.newBuilder()
             .dns(dohManager)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
@@ -151,17 +182,22 @@ class EmbeddedClientManager(
             .addInterceptor(::routeRequest)
             .addNetworkInterceptor { chain ->
                 val request = chain.request()
-                if (trackingHostOverride.get() == request.url.host) {
-                    // Apply the persisted session after the SDK cookie jar. A stale
-                    // SDK cookie must not replace the valid, host-scoped session.
-                    val now = System.currentTimeMillis()
-                    val cookies = cookieStorage.get().filter { it.expiresAt > now && it.matches(request.url) }
-                        .sortedByDescending { it.path.length }.distinctBy { it.name }
-                    chain.proceed(request.newBuilder().removeHeader("Cookie").apply {
-                        if (cookies.isNotEmpty()) header("Cookie", cookies.joinToString("; ") { "${it.name}=${it.value}" })
-                    }.build())
-                } else {
+                val now = System.currentTimeMillis()
+                // 持久化会话优先于 SDK jar：SDK 只在登录线路的域下持有 AVS，
+                // 换线路后 jar 里没有会话，账号接口就会 401。
+                val stored = SessionCookies.selectForRequest(cookieStorage.get(), request.url, now)
+                val taken = stored.map { it.name.lowercase() }.toSet()
+                val extra = jarCookies(request.url).filter { it.name.lowercase() !in taken }
+                val cookies = stored + extra
+                if (cookies.isEmpty()) {
                     chain.proceed(request)
+                } else {
+                    chain.proceed(
+                        request.newBuilder()
+                            .removeHeader("Cookie")
+                            .header("Cookie", SessionCookies.header(cookies))
+                            .build(),
+                    )
                 }
             }
             .build()
@@ -234,9 +270,11 @@ class EmbeddedClientManager(
         val historyRead = canRetry && endpoint == JmConstants.API_HISTORY_LIST
         val requestedPage = original.url.queryParameter("page").takeIf { historyRead }
         val requestContext = if (historyRead) " page=${requestedPage ?: "-"}" else ""
-        // A logged-in SDK request may have a fixed login host. Prefer it on
-        // account reads and writes as long as it is still selected and healthy.
-        val sessionHost = original.url.host.takeIf { !canRetry || endpoint !in PUBLIC_READS }
+        // A logged-in SDK request may have a fixed login host. Prefer the host
+        // that actually authenticated this session on account reads and writes,
+        // so the session cookie is valid there; fall back to the SDK's host.
+        val accountEndpoint = !canRetry || endpoint !in PUBLIC_READS
+        val sessionHost = if (accountEndpoint) authenticatedHost ?: original.url.host else null
         val trackingHost = trackingHostOverride.get()
         val hosts = (trackingHost?.let(::listOf) ?: orderedHosts(endpoint, sessionHost))
             .take(if (!canRetry) 1 else if (background) 2 else 3)
@@ -247,8 +285,9 @@ class EmbeddedClientManager(
             if (endpoint == JmConstants.API_FAVORITE && canRetry) {
                 base.setQueryParameter("o", favoriteOrder.get() ?: "mr")
             }
+            val targetUrl = base.build()
             val request = original.newBuilder()
-                .url(base.build())
+                .url(targetUrl)
                 // The SDK sets gzip, deflate explicitly, which disables
                 // OkHttp's transparent decompression. Inspect decoded bytes.
                 .removeHeader("Accept-Encoding")
@@ -258,8 +297,12 @@ class EmbeddedClientManager(
                 .header("Referer", "https://$host")
                 .apply {
                     if (historyRead) header("Cache-Control", "no-cache, no-store")
-                    val cookies = cookieStorage.get()
-                    if (cookies.isNotEmpty()) header("Cookie", cookies.joinToString("; ") { "${it.name}=${it.value}" })
+                    val cookies = SessionCookies.selectForRequest(
+                        cookieStorage.get(),
+                        targetUrl,
+                        System.currentTimeMillis(),
+                    )
+                    if (cookies.isNotEmpty()) header("Cookie", SessionCookies.header(cookies))
                 }
                 .build()
             lastApiRequestDomain.set(host)
@@ -310,6 +353,13 @@ class EmbeddedClientManager(
                 logRouteFailure(host, endpoint, requestContext, reason, startedAt)
                 continue
             }
+            if (response.code == 401 && accountEndpoint && host != hosts.last()) {
+                // 账号接口在这条线路上没认出会话：换一条线路再试，而不是直接报 401。
+                response.close()
+                failures += "$host=HTTP 401"
+                logRouteFailure(host, endpoint, requestContext, "HTTP 401 会话未生效", startedAt)
+                continue
+            }
             saveResponseCookies(response)
             if (response.isSuccessful) {
                 endpointCooldowns.remove(host to endpoint)
@@ -341,9 +391,7 @@ class EmbeddedClientManager(
         val cookies = response.headers("Set-Cookie").mapNotNull { Cookie.parse(response.request.url, it) }
         if (cookies.isEmpty()) return
         synchronized(cookieStorage) {
-            cookieStorage.set((cookieStorage.get() + cookies).associateBy {
-                Triple(it.domain, it.path, it.name)
-            }.values.toList())
+            cookieStorage.set(SessionCookies.merge(cookieStorage.get(), cookies, System.currentTimeMillis()))
         }
     }
 

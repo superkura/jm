@@ -7,7 +7,9 @@ import com.par9uet.jm.retrofit.interceptor.InitInterceptor
 import com.par9uet.jm.retrofit.interceptor.ToastInterceptor
 import com.par9uet.jm.retrofit.interceptor.TokenInterceptor
 import com.par9uet.jm.network.DohManager
+import com.par9uet.jm.network.ApiSessionTracker
 import com.par9uet.jm.network.BackgroundApiRequest
+import com.par9uet.jm.network.SessionCookies
 import com.par9uet.jm.storage.CookieStorage
 import com.par9uet.jm.task.AppInitTask
 import com.par9uet.jm.task.AppTaskInfo
@@ -46,14 +48,17 @@ class Retrofit(
             url: HttpUrl,
             cookies: List<Cookie>
         ) {
-            cookieList =
-                (cookieList + cookies).associateBy { "${it.domain}:${it.path}:${it.name}" }.values.toList()
+            // 登录会话（AVS）由响应体里的 `s` 写入，不走 Set-Cookie，这里只负责合并服务端下发的 cookie。
+            cookieList = SessionCookies.merge(cookieStorage.get(), cookies, System.currentTimeMillis())
             cookieStorage.set(cookieList)
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            cookieList = cookieStorage.get()
-            return cookieList
+            val all = cookieStorage.get()
+            cookieList = all
+            // 之前无条件返回全部 cookie：换线路后会把别的域的过期/重复会话一起发出去，
+            // 服务端取到失效的 AVS 就返回 401「請先登入會員」。
+            return SessionCookies.selectForRequest(all, url, System.currentTimeMillis())
         }
 
     }
@@ -73,6 +78,14 @@ class Retrofit(
             .addInterceptor(baseUrlInterceptor)
             .addInterceptor(tokenInterceptor)
             .addInterceptor(toastInterceptor)
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (chain.request().url.encodedPath.trim('/') == "login") {
+                    // 登录成功后要把会话 cookie 定域到实际响应的线路。
+                    ApiSessionTracker.lastLoginHost = response.request.url.host
+                }
+                response
+            }
             .addInterceptor(HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.BASIC
             })

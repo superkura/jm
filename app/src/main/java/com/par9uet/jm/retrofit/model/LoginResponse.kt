@@ -15,6 +15,9 @@ data class LoginResponse(
     val exp: Int,
     val expPercent: Double,
     val album_favorites_max: Int,
+    // 登录会话串。禁漫不会用 Set-Cookie 下发会话，必须由客户端写成 AVS cookie，
+    // 否则收藏等账号接口一律返回 401「請先登入會員」。
+    val s: String? = null,
 ) {
     fun toUser(password: String): User = User(
         id = uid,

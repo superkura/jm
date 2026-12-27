@@ -90,7 +90,8 @@ class BaseUrlInterceptor(
                 hasApiEnvelope = apiEnvelope,
                 responseCode = response.code,
                 responseIsSuccessful = response.isSuccessful,
-            )
+            ) || (response.code == 401 && domain != domainsToTry.last())
+            // 401 也换下一条线路：会话可能只在这条线路的域下有效，全部失败时仍返回 401。
             if (!shouldTryNext) {
                 bestFailure?.close()
                 return response
