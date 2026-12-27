@@ -15,14 +15,15 @@ const val COVER_CACHE_MAX_DURATION_HOURS = 72
 const val DEFAULT_COVER_CACHE_DURATION_HOURS = 24
 /** API hosts published by the official announcement; kept in sync by OfficialApiDomainUpdater. */
 val CURRENT_COMIC_API_DOMAINS = listOf(
-    "https://www.cdnutc.club",
+    "https://www.cdnbtd.net",
     "https://www.cdnutc.cc",
     "https://www.cdngwc.net",
     "https://www.cdngwc.club",
-    "https://www.cdnbtd.me",
 )
 /** API hosts dropped from the official list; keep them as hidden read/API fallbacks for old installs. */
 val PREVIOUS_RELEASE_COMIC_API_DOMAINS = listOf(
+    "https://www.cdnutc.club",
+    "https://www.cdnbtd.me",
     "https://www.cdngwc.cc",
     "https://www.cdnhjk.net",
     "https://www.cdnhth.club",
@@ -78,7 +79,14 @@ fun LocalSetting.withOfficialApiDomains(officialDomains: List<String>): LocalSet
         .distinct()
     if (official.isEmpty()) return this
     val merged = (official + apiList.map { it.normalizeDomain() }).distinct()
-    return if (merged == apiList) this else copy(apiList = merged)
+    // 站点轮换后，旧的首选线路往往已经下线（返回 503 或直接断开）。
+    // 自动路由下把首选切到官方第一条，避免每次请求都先撞一次死线路。
+    val repoint = apiAutoRoutingEnabled && api.normalizeDomain() !in official
+    val updated = copy(
+        apiList = merged,
+        api = if (repoint) official.first() else api,
+    )
+    return if (updated == this) this else updated
 }
 
 /**

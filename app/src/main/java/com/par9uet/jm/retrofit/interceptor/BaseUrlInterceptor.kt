@@ -226,7 +226,8 @@ internal fun shouldTryAlternateApiHost(
 ): Boolean {
     if (isChapterTemplate) return true
     if (responseCode == 404) return true
-    if (!builtInMultiHostRouting) return false
+    // 线路本身不可用（429/5xx、403 拦截页、200 但不是 API 响应）时换下一条线路。
+    // 之前只有内置多线路模式才会这样切换，结果默认线路一挂，网络模式整条链路就全废了。
     return responseCode == 429 ||
         responseCode >= 500 ||
         (responseCode == 403 && !hasApiEnvelope) ||

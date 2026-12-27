@@ -19,10 +19,9 @@ class ApiDomainMigrationTest {
                 "https://www.cdnmhwscc.vip",
                 "https://www.jmapiproxyxxx.vip",
                 "https://www.cdngwc.net",
-                "https://www.cdnutc.club",
+                "https://www.cdnbtd.net",
                 "https://www.cdnutc.cc",
                 "https://www.cdngwc.club",
-                "https://www.cdnbtd.me",
             ),
             mergeComicApiDomains(savedDomains),
         )
@@ -87,7 +86,55 @@ class ApiDomainMigrationTest {
         )
         assertEquals("https://www.cdngwc.net", updated.api)
         assertEquals(setting, setting.withOfficialApiDomains(emptyList()))
-        assertEquals(updated, updated.withOfficialApiDomains(listOf("www.cdnutc.club")))
+        assertEquals(
+            updated,
+            updated.withOfficialApiDomains(listOf("www.cdnutc.club", "https://www.cdngwc.net")),
+        )
+    }
+
+    @Test
+    fun officialSyncRepointsADroppedPrimaryLine() {
+        val setting = LocalSetting(
+            apiList = listOf("https://www.cdnutc.club", "https://www.cdngwc.net"),
+            api = "https://www.cdnutc.club",
+            apiAutoRoutingEnabled = true,
+        )
+
+        val updated = setting.withOfficialApiDomains(listOf("www.cdnbtd.net", "www.cdngwc.net"))
+
+        assertEquals("https://www.cdnbtd.net", updated.api)
+        assertEquals(
+            listOf("https://www.cdnbtd.net", "https://www.cdngwc.net", "https://www.cdnutc.club"),
+            updated.apiList,
+        )
+    }
+
+    @Test
+    fun officialSyncKeepsAPrimaryThatIsStillOfficial() {
+        val setting = LocalSetting(
+            apiList = listOf("https://www.cdngwc.net"),
+            api = "https://www.cdngwc.net",
+            apiAutoRoutingEnabled = true,
+        )
+
+        val updated = setting.withOfficialApiDomains(listOf("www.cdnbtd.net", "www.cdngwc.net"))
+
+        assertEquals("https://www.cdngwc.net", updated.api)
+    }
+
+    @Test
+    fun officialSyncKeepsManualSelection() {
+        val setting = LocalSetting(
+            apiList = listOf("https://www.cdnutc.club"),
+            api = "https://www.cdnutc.club",
+            apiAutoRoutingEnabled = false,
+            apiManualSelectedDomains = listOf("https://www.cdnutc.club"),
+        )
+
+        val updated = setting.withOfficialApiDomains(listOf("www.cdnbtd.net"))
+
+        assertEquals("https://www.cdnutc.club", updated.api)
+        assertEquals(listOf("https://www.cdnutc.club"), apiDomainsForRouting(updated))
     }
 
     @Test

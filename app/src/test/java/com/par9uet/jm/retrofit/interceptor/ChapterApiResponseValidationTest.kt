@@ -125,7 +125,7 @@ class ChapterApiResponseValidationTest {
     }
 
     @Test
-    fun manualApiRoutingOnlyRetriesExplicitNotFound() {
+    fun unusableLinesAlwaysAdvanceInEveryMode() {
         assertTrue(
             shouldTryAlternateApiHost(
                 isChapterTemplate = false,
@@ -135,12 +135,13 @@ class ChapterApiResponseValidationTest {
                 responseIsSuccessful = false,
             ),
         )
-        assertFalse(
+        // 默认线路下线（503）时网络模式也必须换线路，否则整条链路全废。
+        assertTrue(
             shouldTryAlternateApiHost(
                 isChapterTemplate = false,
                 builtInMultiHostRouting = false,
                 hasApiEnvelope = false,
-                responseCode = 500,
+                responseCode = 503,
                 responseIsSuccessful = false,
             ),
         )
@@ -150,6 +151,16 @@ class ChapterApiResponseValidationTest {
                 builtInMultiHostRouting = true,
                 hasApiEnvelope = false,
                 responseCode = 500,
+                responseIsSuccessful = false,
+            ),
+        )
+        // 业务层 401/403（有 API 信封）不换线路：那是账号问题，不是线路问题。
+        assertFalse(
+            shouldTryAlternateApiHost(
+                isChapterTemplate = false,
+                builtInMultiHostRouting = false,
+                hasApiEnvelope = true,
+                responseCode = 401,
                 responseIsSuccessful = false,
             ),
         )
